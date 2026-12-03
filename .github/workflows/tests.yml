@@ -1,0 +1,21 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # Tests use in-repo test doubles for the embedder, reranker and LLM,
+      # so torch / sentence-transformers are not needed here.
+      - run: pip install numpy faiss-cpu rank-bm25 fastapi httpx pydantic python-dotenv pytest
+      - run: python -m pytest -q
+      - name: BM25 retrieval eval (no model download)
+        run: python -m src.eval.retrieval_eval --modes bm25

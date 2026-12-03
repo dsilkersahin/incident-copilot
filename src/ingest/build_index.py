@@ -1,49 +1,44 @@
-from llama_index.core import VectorStoreIndex, StorageContext
-from llama_index.vector_stores.faiss import FaissVectorStore
-from src.ingest.sentence_transformer_embeddings import (
-    SentenceTransformerEmbedding,
-)
+"""Build the retrieval index: load docs -> structure-aware chunks -> embeddings.
+
+    python -m src.ingest.build_index [--data-dir data/raw] [--index-path indexes/default] [--bm25-only]
+"""
+
+from __future__ import annotations
+
+import argparse
+import time
+
+from src import config
+from src.ingest.chunking import chunk_documents
 from src.ingest.loaders import load_documents
-from src.ingest.chunking import get_splitter
-from src.config import INDEX_PATH
+from src.retrieval.store import save_index
 
-import faiss
-import os
 
-def build_index(data_dir="data/raw"):
+def build_index(data_dir: str, index_path: str, bm25_only: bool = False) -> None:
+    t0 = time.time()
     docs = load_documents(data_dir)
+    chunks = chunk_documents(docs, config.CHUNK_MAX_WORDS, config.CHUNK_OVERLAP_WORDS)
+    vectors = None
+    meta = {
+        "n_docs": len(docs),
+        "n_chunks": len(chunks),
+        "chunk_max_words": config.CHUNK_MAX_WORDS,
+        "chunk_overlap_words": config.CHUNK_OVERLAP_WORDS,
+    }
+    if not bm25_only:
+        from src.retrieval.embeddings import get_embedder
 
-    splitter = get_splitter()
-    nodes = splitter.get_nodes_from_documents(docs)
+        embedder = get_embedder()
+        vectors = embedder.encode([c.indexed_text for c in chunks])
+        meta.update(embedding_model=embedder.name, dim=int(vectors.shape[1]))
+    save_index(index_path, chunks, vectors, meta)
+    print(f"Indexed {len(docs)} docs into {len(chunks)} chunks at {index_path} in {time.time() - t0:.1f}s")
 
-    # determine embedding model and its embedding dimension
-    embed_model = SentenceTransformerEmbedding()
-    dimension = getattr(embed_model, "dimensions", None)
-    if dimension is None:
-        # fallback: ask underlying model for dimension if available
-        try:
-            dimension = embed_model._model.get_sentence_embedding_dimension()
-        except Exception:
-            # default to a common dimension (mpnet = 768)
-            dimension = 768
-
-    faiss_index = faiss.IndexFlatL2(dimension)
-    vector_store = FaissVectorStore(faiss_index=faiss_index)
-
-    storage_context = StorageContext.from_defaults(
-        vector_store=vector_store
-    )
-
-    index = VectorStoreIndex(
-        nodes,
-        storage_context=storage_context,
-        embed_model=embed_model,
-    )
-
-    os.makedirs(INDEX_PATH, exist_ok=True)
-    index.storage_context.persist(persist_dir=INDEX_PATH)
-
-    print("Index built and saved.")
 
 if __name__ == "__main__":
-    build_index()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data-dir", default=config.DATA_DIR)
+    ap.add_argument("--index-path", default=config.INDEX_PATH)
+    ap.add_argument("--bm25-only", action="store_true", help="skip embeddings (no model download)")
+    args = ap.parse_args()
+    build_index(args.data_dir, args.index_path, args.bm25_only)

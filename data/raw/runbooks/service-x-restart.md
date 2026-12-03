@@ -22,9 +22,8 @@ Before restarting the service:
 - Check for active incidents or change freezes
 
 ---
-# Service X Restart Runbook
 
-## Restart Steps (Single Block)
+## Restart Steps
 
 To restart Service X during incidents such as high latency, elevated error rates, or service outages, perform the following steps in order:
 

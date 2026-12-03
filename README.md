@@ -1,163 +1,130 @@
-# Incident Copilot (LLM + RAG Baseline)
+# Incident Copilot
 
-An experimental incident-response assistant built using **Retrieval-Augmented Generation (RAG)**.
+An on-call assistant that answers incident questions from your **runbooks and postmortems**,
+with **hybrid retrieval, cross-encoder reranking, enforced citations, an abstain gate
+against hallucination, and an eval harness that measures all of it.**
 
-The system retrieves relevant context from runbooks and postmortems using vector search and generates answers using a local HuggingFace LLM.
+> Phase 1 (this version): evaluated RAG. Phase 2 (next): an agent that also queries
+> logs, metrics and deploy history through tools / MCP. See [Roadmap](#roadmap).
 
----
-
-## What This Is
-- Pure **LLM + RAG** implementation
-- FAISS + Sentence Transformers for retrieval
-- LlamaIndex for orchestration
-- Local Flan-T5 model for generation
-
----
-
-## What It Can Do
-- Answer incident-related questions
-- Summarize runbooks and postmortems
-- Attempt step-by-step answers for “how” questions
-
----
-
-## What It Is Not
-- No deterministic step extraction
-- No rule-based safeguards
-- No guarantees on procedural completeness
-
-This repository represents a **baseline RAG approach** and is intended for experimentation and learning.
-
----
-
-## Model Options
-
-This project defaults to using the HuggingFace model `google/flan-t5-large` for generation in local experiments. Below are quick notes on that model and alternative options you can configure.
-
-- **HuggingFace (local / on-host):**
-  - `google/flan-t5-large`: A strong instruction-tuned encoder-decoder model (good balance of accuracy vs resource use). Works well for instruction-following tasks and summarization.
-  - Lighter options: `google/flan-t5-base`, `google/flan-t5-small` (faster, smaller memory footprint).
-  - Larger options: `google/flan-t5-xl` (higher quality, more memory/compute required).
-  - Other open-source families: `EleutherAI/gpt-j-6B`, `bigscience/bloom`, or community chat models (`meta-llama/Llama-2-7b-chat-hf`) — choose based on license and hardware capability.
-
-- **Using a HuggingFace model in code:** set the model name in your config or invocation, for example in Python:
-
-```python
-model_name = "google/flan-t5-large"
-from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
-
-tokenizer = AutoTokenizer.from_pretrained(model_name)
-model = AutoModelForSeq2SeqLM.from_pretrained(model_name)
-
-# generate on CPU/GPU as available; consider quantization for large models
+```mermaid
+flowchart LR
+    Q[Question] --> BM25[BM25<br/>exact alerts, error codes]
+    Q --> D[Dense / FAISS<br/>symptom paraphrases]
+    BM25 --> RRF[Reciprocal Rank Fusion]
+    D --> RRF
+    RRF --> RR[Cross-encoder reranker]
+    RR --> G{top score &lt; threshold?}
+    G -- yes --> A1["I don't know" — no LLM call]
+    G -- no --> LLM[LLM with numbered context]
+    LLM --> V[Citation validation]
+    V --> OUT[Answer + cited sources/sections]
 ```
 
-- **Device / performance tips:**
-  - Use GPU where available (set `device_map` or move tensors to CUDA).
-  - For very large models, consider 8-bit/4-bit quantization (packages like `bitsandbytes`) or model sharding.
+## Why these design choices
 
-- **OpenAI / external hosted models:**
-  - If you prefer hosted APIs, you can use OpenAI models (e.g., `gpt-4o`, `gpt-3.5-turbo`) by switching the generation backend to call the OpenAI API and providing `OPENAI_API_KEY` in your environment.
-  - Example (pseudo-configuration):
+| Problem in incident data | Technique |
+|---|---|
+| Questions contain exact tokens embeddings miss: `ORDERS_DB_POOL_SATURATED`, `EAI_AGAIN`, exit code `137` | **BM25** with an identifier-aware tokenizer |
+| …and vague symptoms keyword search misses: *"customers keep getting logged out"* | **Dense retrieval** (sentence-transformers + FAISS) |
+| BM25 and cosine scores aren't comparable | **Reciprocal Rank Fusion** (rank-based, no score tuning) |
+| Bi-encoders rank "related" above "answers the question" | **Cross-encoder reranking** of the top 20 candidates |
+| Fixed-size chunks split 9-step procedures in half | **Section-aware chunking** with heading path, list items kept intact |
+| LLM answers confidently when the docs don't cover the question | **Abstain gate** on the calibrated reranker score + "I don't know" instruction |
+| Hard to verify where an answer came from | **Numbered passages, `[n]` citations**, invalid citations detected |
 
-```text
-# use_openai=true
-# openai_model=gpt-4o
-# set OPENAI_API_KEY in environment
-```
+## Quickstart
 
-- **Choosing a model:** balance cost, latency, and accuracy. Local HF models remove API costs but require suitable hardware and storage. Hosted models reduce infra overhead but add latency and cost.
-
-If you want, I can add a small example config file (e.g., `config.example.yml`) showing how to switch between `google/flan-t5-large` and an OpenAI model and wire that into the code paths.
-
-
-
-
-# 1) setup
-python3 -m venv .venv
-source .venv/bin/activate
+```bash
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env
 
-# 2) put docs under data/raw/
-.md, pdf, txt etc.
+# Local LLM (default). Any Ollama chat model works.
+ollama pull qwen2.5:7b-instruct
 
-# 3) build index
-python -m src.ingest.build_index
-
-# 4) run API
-uvicorn src.api.main:app --reload
-
-# 5) ask
-curl -X POST http://127.0.0.1:8000/ask \
-  -H "Content-Type: application/json" \
-  -d '{"question":"How do I restart Service X?"}'
-
-## Example
-
-```bash
-python src/generation/answer.py \
-  --question "How do I restart Service X?"
+python -m src.ingest.build_index                     # 14 docs -> ~90 chunks
+python -m src.generation.answer --question "How do I restart Service X?"
+uvicorn src.api.main:app --reload                    # POST /ask
 ```
 
-# 6) Docker Runbook
-
-Quick commands to build, run, and inspect the project using Docker / Docker Compose.
-
-- **Prereqs:** Docker and Docker Compose (v2) installed locally.
-
-- **Build images:**
+Switch LLMs with one env var: `LLM_PROVIDER=openai|anthropic|ollama|hf` (+ API key).
+Or run everything with Docker: `docker compose up --build`.
 
 ```bash
-docker compose build
+curl -s -X POST localhost:8000/ask -H "Content-Type: application/json" \
+  -d '{"question":"Can I raise max_connections on the orders primary?"}' | jq
 ```
 
-- **Start services (foreground):**
+The response contains `answer`, `citations` (doc, section, chunk, score), `retrieved`,
+`invalid_citations`, `abstained` and per-stage `latency_ms`.
+
+## Evaluation
+
+The golden set (`data/eval/golden_set.jsonl`) has 40 hand-labeled questions:
+
+| type | n | what it tests |
+|---|---|---|
+| keyword | 12 | exact alert names, error strings, commands |
+| paraphrase | 11 | symptoms described without the runbook's vocabulary |
+| postmortem | 7 | facts from past incidents (root cause, impact, tickets) |
+| safety | 6 | "Can I just…?" questions where the runbook says **don't** |
+| unanswerable | 4 | topics not in the corpus; correct behavior is to abstain |
 
 ```bash
-docker compose up
+python -m src.eval.retrieval_eval --calibrate     # retrieval only, no LLM
+python -m src.eval.answer_eval --compare-llm-only # end-to-end, RAG vs no-retrieval baseline
 ```
 
-- **Start services (detached):**
+**Retrieval metrics:** hit@k and recall@k at document level, section_hit@k (did we get
+the right *section*), MRR.
+**Answer metrics:** keyword/command coverage, cited-correct-source rate, invalid
+citation rate, false-abstain rate, and abstain rate on unanswerable questions
+(1 − that = hallucination rate on out-of-scope questions).
 
-```bash
-docker compose up -d
+### Results
+
+BM25 baseline (measured):
+
+| mode | hit@1 | hit@3 | recall@5 | section_hit@3 | MRR |
+|---|---|---|---|---|---|
+| bm25 | 0.833 | 0.972 | 0.944 | 0.861 | 0.903 |
+
+hit@1 by type: keyword 0.92 · paraphrase **0.73** · postmortem **0.71** · safety 1.00,
+so the lexical baseline is weakest exactly where dense retrieval should help.
+
+<!-- Fill in after running `python -m src.eval.retrieval_eval` locally: -->
+| mode | hit@1 | hit@3 | recall@5 | section_hit@3 | MRR |
+|---|---|---|---|---|---|
+| dense | _run locally_ | | | | |
+| hybrid | | | | | |
+| hybrid_rerank | | | | | |
+
+> Honest caveat: the corpus is small (14 docs), so absolute numbers are high and the
+> differences between modes are small. The harness is the point. It scales unchanged
+> to a real runbook corpus, and the per-type breakdown shows *where* each method fails.
+
+## Project layout
+
+```
+data/raw/{runbooks,postmortems}/   fictional but realistic incident docs
+data/eval/golden_set.jsonl         labeled eval questions
+src/ingest/                        loading, section-aware chunking, index build
+src/retrieval/                     BM25, dense, RRF hybrid, reranker, index store
+src/generation/                    prompts, RAG pipeline, abstain gate, citations
+src/llm/                           pluggable backends: Ollama, OpenAI, Anthropic, HF
+src/eval/                          metrics, retrieval eval, answer eval
+src/api/                           FastAPI service
+tests/                             offline tests with test doubles (no downloads)
 ```
 
-- **View logs (all services):**
+## Roadmap
 
-```bash
-docker compose logs -f
-```
-
-- **View logs (single service):**
-
-```bash
-docker compose logs -f <service-name>
-```
-
-- **Rebuild and restart (useful after code changes):**
-
-```bash
-docker compose up -d --build
-```
-
-- **Run a shell inside the web container:**
-
-```bash
-docker compose exec <service-name> /bin/bash
-# or
-docker compose exec <service-name> /bin/sh
-```
-
-- **Stop and remove containers:**
-
-```bash
-docker compose down
-```
-
-- **Persisted data / volumes:** Check `docker-compose.yml` for mounted volumes (database, indexes, or data directories). Back up `data/processed/` and `indexes/` before destructive operations.
-
-
- 
-
-
+- [x] **Phase 1 — Evaluated RAG**: hybrid retrieval, reranking, structure-aware chunking,
+      citations, abstain gate, golden set and metrics, pluggable LLMs, CI
+- [ ] **Phase 2 — Agent**: tool-calling loop (LangGraph) with `query_logs`, `get_metrics`,
+      `check_recent_deploys`, `search_runbooks`; synthetic log/metric data;
+      human approval before any remediation action
+- [ ] **Phase 3 — MCP + Skills**: expose the tools as an MCP server; package runbooks as Agent Skills
+- [ ] **Phase 4 — Production**: tracing (Langfuse), LLM-as-judge faithfulness, prompt-injection
+      guardrails for log content, cost/latency dashboards

@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   incident-copilot:
     build:
@@ -10,5 +8,21 @@ services:
     volumes:
       - ./data:/app/data
       - ./indexes:/app/indexes
+    environment:
+      OLLAMA_HOST: http://ollama:11434
     env_file:
-      - .env
+      - path: .env
+        required: false
+    depends_on:
+      - ollama
+
+  # Local LLM server. First run: docker compose exec ollama ollama pull qwen2.5:7b-instruct
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama:/root/.ollama
+
+volumes:
+  ollama:

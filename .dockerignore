@@ -1,0 +1,9 @@
+.git
+.venv
+incident_copilot
+__pycache__
+.pytest_cache
+.env
+indexes
+results
+tests
