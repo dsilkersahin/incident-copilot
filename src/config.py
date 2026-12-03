@@ -41,7 +41,10 @@ RRF_K = _int("RRF_K", 60)  # reciprocal rank fusion constant
 # If the best reranker score is below this, we abstain instead of calling the LLM.
 # Cross-encoder (ms-marco) scores are logits: > 0 usually means "relevant".
 # Tune it with `python -m src.eval.retrieval_eval --calibrate`.
-ABSTAIN_SCORE_THRESHOLD = _float("ABSTAIN_SCORE_THRESHOLD", -2.0)
+# Calibrated on the golden set (all-mpnet-base-v2 + ms-marco-MiniLM-L-6-v2): the lowest
+# unanswerable question scores -8.27 and the next answerable one -6.79; -7.5 is the
+# midpoint, which keeps a margin on both sides. Recalibrate when you change models.
+ABSTAIN_SCORE_THRESHOLD = _float("ABSTAIN_SCORE_THRESHOLD", -7.5)
 
 # --- LLM -------------------------------------------------------------------
 # ollama | openai | anthropic | hf

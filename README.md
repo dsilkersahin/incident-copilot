@@ -84,25 +84,55 @@ citation rate, false-abstain rate, and abstain rate on unanswerable questions
 
 ### Results
 
-BM25 baseline (measured):
+Measured on 2026-12-03. Retrieval: `all-mpnet-base-v2` embeddings, `ms-marco-MiniLM-L-6-v2`
+reranker, 91 chunks, 36 answerable questions. p50 latency measured on an RTX 4070 laptop GPU.
 
-| mode | hit@1 | hit@3 | recall@5 | section_hit@3 | MRR |
+**Retrieval** (`python -m src.eval.retrieval_eval --calibrate`):
+
+| mode | hit@1 | hit@3 | recall@5 | section_hit@3 | MRR | p50 latency |
+|---|---|---|---|---|---|---|
+| bm25 | 0.833 | 0.972 | 0.944 | 0.861 | 0.903 | <1 ms |
+| dense | 0.889 | **1.000** | **1.000** | 0.778 | 0.940 | 12 ms |
+| hybrid | **0.917** | **1.000** | **1.000** | 0.861 | **0.958** | 12 ms |
+| hybrid_rerank | **0.917** | 0.972 | 0.972 | **0.944** | 0.944 | 43 ms |
+
+hit@1 by question type:
+
+| mode | keyword (12) | paraphrase (11) | postmortem (7) | safety (6) |
+|---|---|---|---|---|
+| bm25 | **0.92** | 0.73 | 0.71 | 1.00 |
+| dense | 0.75 | **1.00** | 0.86 | 1.00 |
+| hybrid | 0.83 | 0.91 | **1.00** | 1.00 |
+| hybrid_rerank | **0.92** | 0.82 | **1.00** | 1.00 |
+
+What the numbers say:
+- BM25 and dense fail on opposite question types (keyword vs. paraphrase); RRF fusion
+  recovers most of both.
+- The reranker's main win is **section precision** (0.861 → 0.944): it pulls the exact
+  `Impact` / `Action Items` / `Mitigation` section into the top 3.
+- Its cost: on two colloquial paraphrases (q15 "connection is not private", q17 "undo a
+  new version") every candidate scores far below 0, the reranker effectively guesses, and
+  it pushes the correct runbook down (q17: from #2 in hybrid to #6, outside `TOP_K=5`).
+
+**Abstain gate calibration** (hybrid_rerank top score): the lowest-scoring unanswerable
+question gets −8.27 and the next answerable one −6.79. The default threshold is the
+midpoint, **−7.5**: 97% of answerable questions are answered and 100% of unanswerable ones
+are refused, with no LLM call. (The previous default of −2.0 would have refused 5 of 36
+answerable questions.) q15 (−8.49) scores below an unanswerable question, so no
+threshold can separate it.
+
+**Answers** (`python -m src.eval.answer_eval --compare-llm-only`, LLM `qwen2.5:7b-instruct`):
+
+| system | keyword coverage | cited correct source | invalid citations | false abstain | abstain on unanswerable (1 − hallucination rate) |
 |---|---|---|---|---|---|
-| bm25 | 0.833 | 0.972 | 0.944 | 0.861 | 0.903 |
+| RAG (hybrid_rerank) | _pending: needs Ollama_ | | | | |
+| LLM only | _pending_ | n/a | n/a | | |
 
-hit@1 by type: keyword 0.92 · paraphrase **0.73** · postmortem **0.71** · safety 1.00,
-so the lexical baseline is weakest exactly where dense retrieval should help.
-
-<!-- Fill in after running `python -m src.eval.retrieval_eval` locally: -->
-| mode | hit@1 | hit@3 | recall@5 | section_hit@3 | MRR |
-|---|---|---|---|---|---|
-| dense | _run locally_ | | | | |
-| hybrid | | | | | |
-| hybrid_rerank | | | | | |
-
-> Honest caveat: the corpus is small (14 docs), so absolute numbers are high and the
-> differences between modes are small. The harness is the point. It scales unchanged
-> to a real runbook corpus, and the per-type breakdown shows *where* each method fails.
+> Honest caveat: the corpus is small (14 docs) and the golden set has 40 questions
+> (only 4 unanswerable), so one question moves a metric by 3–25 points, and the abstain
+> threshold is calibrated on the same set it is reported on. The harness is the point.
+> It scales unchanged to a real runbook corpus, and the per-question breakdown in
+> `results/retrieval_eval.json` shows *where* each method fails.
 
 ## Project layout
 
